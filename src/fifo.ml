@@ -551,6 +551,11 @@ let create_showahead_with_extra_reg
   ~rd
   =
   let fifo_rd_en' = wire 1 in
+  (* The inner FIFO's write must be gated by the outer [full] flag (computed by the
+     wrapper's [Fifo_helper]), not only by the inner FIFO's own [full]. Otherwise a write
+     refused while the outer FIFO is full is still stored by the inner FIFO, and the
+     outer [used] count no longer matches the number of stored elements. *)
+  let fifo_wr = wire 1 in
   let fifo =
     create
       ~showahead:false
@@ -564,7 +569,7 @@ let create_showahead_with_extra_reg
       ~nearly_empty
       ~capacity
       ~clocking
-      ~wr
+      ~wr:fifo_wr
       ~d
       ~rd:fifo_rd_en'
   in
@@ -584,6 +589,7 @@ let create_showahead_with_extra_reg
       ~rd
   in
   fifo_rd_en' <-- fifo_rd_en;
+  fifo_wr <-- (if overflow_check then wr &: ~:(fifo.full) else wr);
   fifo
 ;;
 
