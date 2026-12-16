@@ -415,8 +415,8 @@ let%expect_test "showahead with read_latency" =
     │                  ││────────┘         └───────────────────────────                   │
     │empty             ││────────────────┐ ┌─────────┐ ┌─────────┐ ┌───                   │
     │                  ││                └─┘         └─┘         └─┘                      │
-    │nearly_full       ││        ┌─────────┐                                              │
-    │                  ││────────┘         └───────────────────────────                   │
+    │nearly_full       ││      ┌───────────────────────┐                                  │
+    │                  ││──────┘                       └───────────────                   │
     │nearly_empty      ││──────┐                       ┌───────────────                   │
     │                  ││      └───────────────────────┘                                  │
     │                  ││────┬─┬─┬─────────┬───────────┬───────────┬───                   │
@@ -424,6 +424,44 @@ let%expect_test "showahead with read_latency" =
     │                  ││────┴─┴─┴─────────┴───────────┴───────────┴───                   │
     └──────────────────┘└─────────────────────────────────────────────────────────────────┘
     |}]
+;;
+
+let%expect_test "showahead with read_latency nearly_full" =
+  (* Like [full] and [nearly_empty], [nearly_full] must come from [used], which counts
+     elements already read from the inner fifo but still in the read pipeline or output
+     register. *)
+  let module Sim = Cyclesim.With_interface (I) (O) in
+  let sim =
+    wrap
+      ~create_fn:
+        (Fifo.create_showahead_with_read_latency
+           ~read_latency:2
+           ~scope:(Scope.create ())
+           ())
+    |> Sim.create
+  in
+  let inputs : _ I.t = Cyclesim.inputs sim in
+  let outputs : _ O.t = Cyclesim.outputs sim in
+  let open Cyclesim.Sim_bits in
+  inputs.clocking.clear <-- vdd;
+  Cyclesim.cycle sim;
+  inputs.clocking.clear <-- gnd;
+  (* Write 3 elements into a capacity 4 fifo. The default [nearly_full] threshold is 3. *)
+  inputs.wr <-- vdd;
+  for i = 1 to 3 do
+    inputs.d <--. i;
+    Cyclesim.cycle sim
+  done;
+  inputs.wr <-- gnd;
+  for _ = 1 to 8 do
+    Cyclesim.cycle sim
+  done;
+  printf
+    "used=%d nearly_full=%d full=%d\n"
+    (to_int_trunc outputs.used)
+    (to_int_trunc outputs.nearly_full)
+    (to_int_trunc outputs.full);
+  [%expect {| used=3 nearly_full=1 full=0 |}]
 ;;
 
 module%test Typed_tests = struct
