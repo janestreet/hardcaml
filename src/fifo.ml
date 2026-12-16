@@ -431,12 +431,12 @@ let create_showahead_with_read_latency
       let actual_capacity = capacity
     end)
   in
-  let%tydi { used; used_next = _; empty = _; nearly_empty; full; nearly_full = _ } =
+  let%tydi { used; used_next = _; empty = _; nearly_empty; full; nearly_full } =
     Fifo_helper.create ?nearly_full ?nearly_empty ~scope { clocking; wr; rd }
   in
   empty' <-- ~:dout_valid;
   full' <-- full;
-  { fifo with q = dout; empty = empty'; used; nearly_empty; full }
+  { fifo with q = dout; empty = empty'; used; nearly_empty; full; nearly_full }
 ;;
 
 type 'a showahead_with_extra_reg =
