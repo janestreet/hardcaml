@@ -337,6 +337,68 @@ let%expect_test "showahead with extra reg and ram output register" =
     |}]
 ;;
 
+let%expect_test "showahead with extra reg drops writes while full" =
+  (* A write offered while [full] is high must be dropped, as documented for [create]. A
+     valid/ready producer holds [wr] high with stable data until [full] falls, so this
+     happens whenever the fifo fills up. *)
+  let test ~ram_output_register =
+    let module Sim = Cyclesim.With_interface (I) (O) in
+    let sim =
+      wrap
+        ~create_fn:
+          (Fifo.create_showahead_with_extra_reg
+             ~clear_output_data_registers:true
+             ~ram_output_register
+             ~scope:(Scope.create ())
+             ())
+      |> Sim.create
+    in
+    let inputs : _ I.t = Cyclesim.inputs sim in
+    let outputs : _ O.t = Cyclesim.outputs sim in
+    let open Cyclesim.Sim_bits in
+    inputs.clocking.clear <-- vdd;
+    Cyclesim.cycle sim;
+    inputs.clocking.clear <-- gnd;
+    (* Fill the fifo with 10, 20, 30 and 40. *)
+    inputs.wr <-- vdd;
+    for i = 1 to 4 do
+      inputs.d <--. (i * 10);
+      Cyclesim.cycle sim
+    done;
+    (* Keep offering 50 while the fifo is full. *)
+    inputs.d <--. 50;
+    for _ = 1 to 4 do
+      Cyclesim.cycle sim
+    done;
+    printf "full=%d used=%d\n" (to_int_trunc outputs.full) (to_int_trunc outputs.used);
+    inputs.wr <-- gnd;
+    (* Drain. *)
+    let read = ref [] in
+    for _ = 1 to 20 do
+      if to_bool outputs.empty
+      then inputs.rd <-- gnd
+      else (
+        read := to_int_trunc outputs.q :: !read;
+        inputs.rd <-- vdd);
+      Cyclesim.cycle sim
+    done;
+    printf
+      "read=[%s] used=%d empty=%d\n"
+      (List.rev !read |> List.map ~f:Int.to_string |> String.concat ~sep:" ")
+      (to_int_trunc outputs.used)
+      (to_int_trunc outputs.empty)
+  in
+  test ~ram_output_register:false;
+  test ~ram_output_register:true;
+  [%expect
+    {|
+    full=1 used=4
+    read=[10 20 30 40] used=0 empty=1
+    full=1 used=4
+    read=[10 20 30 40] used=0 empty=1
+    |}]
+;;
+
 let%expect_test "non-default nearly empty/full threshold values" =
   let module Sim = Cyclesim.With_interface (I) (O) in
   wrap
