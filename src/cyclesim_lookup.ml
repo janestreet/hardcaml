@@ -3,6 +3,9 @@ open! Core0
 module T = struct
   type t =
     { byte_address : int
+    ; next_byte_address : int
+        (* Writes update [byte_address] and [next_byte_address]. They are the same address
+           except for registers with a separate next value. *)
     ; data : Bytes.t
     ; width_in_bits : int
     ; size_in_words : int
@@ -11,7 +14,8 @@ module T = struct
   [@@deriving fields ~getters]
 
   let unsafe_set64 t idx value =
-    Bytes.unsafe_set_int64 t.data (t.byte_address + (idx * 8)) value
+    Bytes.unsafe_set_int64 t.data (t.byte_address + (idx * 8)) value;
+    Bytes.unsafe_set_int64 t.data (t.next_byte_address + (idx * 8)) value
   ;;
 
   let unsafe_get64 t idx = Bytes.unsafe_get_int64 t.data (t.byte_address + (idx * 8))
@@ -84,6 +88,7 @@ module T = struct
 
   let create_from_bits_mutable (bits : Bits.Mutable.t) =
     { byte_address = Bits.Expert.offset_for_data
+    ; next_byte_address = Bits.Expert.offset_for_data
     ; data = (bits :> Bytes.t)
     ; size_in_words = Bits.Mutable.num_words bits
     ; width_in_bits = Bits.Mutable.width bits
@@ -94,6 +99,7 @@ module T = struct
   let create_from_signal ~byte_address ~data signal =
     let width_in_bits = Signal.width signal in
     { byte_address
+    ; next_byte_address = byte_address
     ; data
     ; width_in_bits
     ; size_in_words = Int.round_up ~to_multiple_of:64 width_in_bits / 64
@@ -132,6 +138,10 @@ module Reg = struct
 
   let create_from_signal ~byte_address ~data signal =
     create_from_signal ~byte_address ~data signal |> writable
+  ;;
+
+  let create_from_signal_with_next ~byte_address ~next_byte_address ~data signal =
+    { (create_from_signal ~byte_address ~data signal) with next_byte_address }
   ;;
 
   let to_node t = t

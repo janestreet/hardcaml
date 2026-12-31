@@ -341,6 +341,9 @@ module Nodes_and_addresses = struct
     { comb : section
     ; regs : section Clock_domain.Table.t
     ; regs_next : section Clock_domain.Table.t
+    ; regs_next_offset : int
+        (* [regs] and [regs_next] have the same layout. This is the distance in words from
+           a register in [regs] to its next value in [regs_next]. *)
     ; mems : section
     ; consts : section
     ; map : Node.t Signal.Type.Uid.Map.t
@@ -400,7 +403,9 @@ module Nodes_and_addresses = struct
   let build (builder : Builder.t) =
     let map = Signal.Type.Uid.Map.empty in
     let map, comb, offset = allocate_nodes map builder.comb ~offset:0 in
+    let regs_offset = offset in
     let map, regs, offset = allocate_regs map builder.regs ~offset in
+    let regs_next_offset = offset - regs_offset in
     let map, regs_next, offset =
       allocate_regs map builder.regs ~add_to_map:false ~offset
     in
@@ -411,10 +416,12 @@ module Nodes_and_addresses = struct
         let driver = Map.find_exn map (Signal.uid driver) in
         Map.add_exn map ~key:(Signal.uid wire) ~data:driver)
     in
-    { comb; regs; regs_next; mems; consts; map }
+    { comb; regs; regs_next; regs_next_offset; mems; consts; map }
   ;;
 
-  let total_size_bytes { comb; regs; regs_next; mems; consts; map = _ } =
+  let total_size_bytes
+    { comb; regs; regs_next; regs_next_offset = _; mems; consts; map = _ }
+    =
     let sum_list l ~f = List.sum (module Int) l ~f in
     let section_size (section : section) = section.size_bytes in
     let reg_section_size sections =
@@ -428,6 +435,13 @@ module Nodes_and_addresses = struct
 
   let find_exn (t : t) signal = Map.find_exn t.map (Signal.uid signal)
   let find_address t signal = (find_exn t signal).word_address
+
+  (* Address of the next value of a node in [regs]. Other nodes only have one value. *)
+  let next_word_address t (node : Node.t) =
+    if Signal.Type.is_reg node.signal
+    then node.word_address + t.regs_next_offset
+    else node.word_address
+  ;;
 end
 
 module Runtime = struct
@@ -938,11 +952,15 @@ let lookup_node t (traced : Cyclesim0.Traced.internal_signal) =
 
 let lookup_reg_by_id t signal_id =
   Map.find t.runtime.allocation.map signal_id
-  |> Option.map ~f:(fun { word_address; signal } ->
-    Cyclesim0.Reg.create_from_signal
-      ~byte_address:(word_address * 8)
+  |> Option.map ~f:(fun node ->
+    let next_word_address =
+      Nodes_and_addresses.next_word_address t.runtime.allocation node
+    in
+    Cyclesim0.Reg.create_from_signal_with_next
+      ~byte_address:(node.word_address * 8)
+      ~next_byte_address:(next_word_address * 8)
       ~data:t.runtime.bytes
-      signal)
+      node.signal)
 ;;
 
 let lookup_reg t (traced : Cyclesim0.Traced.internal_signal) =
@@ -1172,6 +1190,17 @@ let initialize_state
     List.iter regs_next.nodes ~f:(fun reg ->
       if initialize reg.signal
       then pseudorandomly_initialize_register ~random_state ~bytes reg));
+  (* The current and next values must match, otherwise a register which is not enabled in
+     the first cycle changes value. We copy them, rather than skip randomizing [regs_next],
+     so that the values chosen for memories with a given [random_state] do not change. *)
+  Clock_domain.Table.iter allocation.regs ~f:(fun regs ->
+    Bytes.blito
+      ~src:bytes
+      ~src_pos:regs.byte_address
+      ~src_len:regs.size_bytes
+      ~dst:bytes
+      ~dst_pos:(regs.byte_address + (allocation.regs_next_offset * 8))
+      ());
   List.iter
     ~f:(fun mem ->
       if initialize mem.signal
