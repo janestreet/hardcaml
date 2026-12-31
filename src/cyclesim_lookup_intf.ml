@@ -52,6 +52,17 @@ module type Cyclesim_lookup = sig
     include READ with type t := t
     include WRITE with type t := t
 
+    (** Like [create_from_signal], for a simulator which stores the next value of the
+        register separately, at [next_byte_address]. Writes update both values, so that
+        they are not lost if the register is disabled at the next clock edge. Reads return
+        the current value. *)
+    val create_from_signal_with_next
+      :  byte_address:int
+      -> next_byte_address:int
+      -> data:Bytes.t
+      -> Signal.t
+      -> t
+
     (** Convert to read-only [Node.t]. *)
     val to_node : t -> Node.t
 

@@ -151,3 +151,126 @@ let%expect_test "lookup_mem can read and write internal memory" =
   printf "mem[24] after a full cycle = %d" (Cyclesim.Memory.to_int mem ~address:24);
   [%expect {| mem[24] after a full cycle = 64 |}]
 ;;
+
+(* A register which is not enabled must hold a value written through [Cyclesim.Reg]. *)
+let test_poke_register ~width =
+  let clock = input "clock" 1 in
+  let clear = input "clear" 1 in
+  let enable = input "enable" 1 in
+  let q = reg (Reg_spec.create ~clock ~clear ()) ~enable (input "d" width) -- "q" in
+  let sim =
+    Circuit.create_exn ~name:"sim" [ output "o" q ]
+    |> Cyclesim.create ~config:Cyclesim.Config.trace_all
+  in
+  let q = Option.value_exn (Cyclesim.lookup_reg_by_name sim "q") in
+  let o = Cyclesim.out_port sim "o" in
+  let cycle ?(clear = 0) ?(enable = 0) name =
+    Cyclesim.in_port sim "clear" <--. clear;
+    Cyclesim.in_port sim "enable" <--. enable;
+    Cyclesim.cycle sim;
+    print_s [%message name ~q:(Cyclesim.Reg.to_bits q : Bits.t) ~o:(!o : Bits.t)]
+  in
+  let poke = Bits.concat_msb [ Bits.of_int_trunc ~width:4 9; Bits.ones (width - 4) ] in
+  Cyclesim.in_port sim "d" := Bits.of_int_trunc ~width 5;
+  Cyclesim.Reg.of_bits q poke;
+  cycle "disabled";
+  cycle "disabled";
+  cycle ~enable:1 "enabled";
+  let poke_mutable = Bits.Mutable.create width in
+  Bits.Mutable.copy_bits ~src:poke ~dst:poke_mutable;
+  Cyclesim.Reg.of_bits_mutable q poke_mutable;
+  cycle "disabled";
+  cycle ~clear:1 "cleared";
+  Cyclesim.Reg.of_int q 6;
+  cycle "disabled"
+;;
+
+let%expect_test "writing a register which is not enabled" =
+  test_poke_register ~width:8;
+  [%expect
+    {|
+    (disabled
+      (q 10011111)
+      (o 10011111))
+    (disabled
+      (q 10011111)
+      (o 10011111))
+    (enabled
+      (q 00000101)
+      (o 00000101))
+    (disabled
+      (q 10011111)
+      (o 10011111))
+    (cleared
+      (q 00000000)
+      (o 00000000))
+    (disabled
+      (q 00000110)
+      (o 00000110))
+    |}];
+  (* More than 1 word. *)
+  test_poke_register ~width:68;
+  [%expect
+    {|
+    (disabled
+      (q 10011111111111111111111111111111111111111111111111111111111111111111)
+      (o 10011111111111111111111111111111111111111111111111111111111111111111))
+    (disabled
+      (q 10011111111111111111111111111111111111111111111111111111111111111111)
+      (o 10011111111111111111111111111111111111111111111111111111111111111111))
+    (enabled
+      (q 00000000000000000000000000000000000000000000000000000000000000000101)
+      (o 00000000000000000000000000000000000000000000000000000000000000000101))
+    (disabled
+      (q 10011111111111111111111111111111111111111111111111111111111111111111)
+      (o 10011111111111111111111111111111111111111111111111111111111111111111))
+    (cleared
+      (q 00000000000000000000000000000000000000000000000000000000000000000000)
+      (o 00000000000000000000000000000000000000000000000000000000000000000000))
+    (disabled
+      (q 00000000000000000000000000000000000000000000000000000000000000000110)
+      (o 00000000000000000000000000000000000000000000000000000000000000000110))
+    |}]
+;;
+
+let%expect_test "writing registers which are not enabled in multiple clock domains" =
+  (* The registers have different widths, and are in domains which do not tick together. *)
+  let reg_in_domain name ~width =
+    let clock = input ("clock_" ^ name) 1 in
+    let d = input ("d_" ^ name) width in
+    reg (Reg_spec.create ~clock ()) ~enable:(input ("enable_" ^ name) 1) d -- ("q_" ^ name)
+  in
+  let a = reg_in_domain "a" ~width:8 in
+  let b = reg_in_domain "b" ~width:68 in
+  let c = reg_in_domain "c" ~width:16 in
+  let sim =
+    Circuit.create_exn ~name:"sim" [ output "o_a" a; output "o_b" b; output "o_c" c ]
+    |> Cyclesim.create
+         ~config:
+           { Cyclesim.Config.trace_all with
+             clock_mode =
+               By_input_clocks
+                 (Cyclesim_clock_domain.create_list
+                    [ "clock_a", 1; "clock_b", 2; "clock_c", 3 ])
+           }
+  in
+  let regs =
+    List.map [ "q_a"; "q_b"; "q_c" ] ~f:(fun name ->
+      Option.value_exn (Cyclesim.lookup_reg_by_name sim name))
+  in
+  List.iteri regs ~f:(fun i reg -> Cyclesim.Reg.of_int reg (i + 75));
+  let print () = print_s [%sexp (List.map regs ~f:Cyclesim.Reg.to_int : int list)] in
+  print ();
+  [%expect {| (75 76 77) |}];
+  for _ = 1 to 6 do
+    Cyclesim.cycle sim
+  done;
+  print ();
+  [%expect {| (75 76 77) |}];
+  Cyclesim.in_port sim "enable_b" <--. 1;
+  for _ = 1 to 6 do
+    Cyclesim.cycle sim
+  done;
+  print ();
+  [%expect {| (75 0 77) |}]
+;;

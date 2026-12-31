@@ -182,3 +182,38 @@ let%expect_test "pseudorandomly initialized state" =
     └──────────────────┘└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
     |}]
 ;;
+
+let%expect_test "a randomized register which is not enabled does not change" =
+  let open Signal in
+  let q =
+    reg
+      (Reg_spec.create ~clock:(input "clock" 1) ())
+      ~enable:(input "enable" 1)
+      (zero 171)
+    -- "q"
+  in
+  let sim =
+    Circuit.create_exn ~name:"sim" [ output "o" q ]
+    |> Cyclesim.create
+         ~config:
+           Cyclesim.Config.(
+             add_random_initialization
+               trace_all
+               Random_initializer.(create randomize_regs))
+  in
+  let q = Option.value_exn (Cyclesim.lookup_reg_by_name sim "q") in
+  let print () =
+    Cyclesim.Reg.to_bits q
+    |> Bits.to_constant
+    |> Constant.to_hex_string ~signedness:Unsigned
+    |> Stdio.print_endline
+  in
+  print ();
+  [%expect {| 15598b6b983d30b054265133dd79ca066f1a4ab2eea |}];
+  Cyclesim.cycle sim;
+  print ();
+  [%expect {| 15598b6b983d30b054265133dd79ca066f1a4ab2eea |}];
+  Cyclesim.cycle sim;
+  print ();
+  [%expect {| 15598b6b983d30b054265133dd79ca066f1a4ab2eea |}]
+;;
